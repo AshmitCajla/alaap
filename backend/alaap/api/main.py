@@ -10,7 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .. import config, db, jobs
-from . import ops, owner, public, webhooks
+
+if config.SENTRY_DSN:  # error alerts (no personal data is sent: send_default_pii stays off)
+    import sentry_sdk
+
+    sentry_sdk.init(dsn=config.SENTRY_DSN, environment=config.ENV, traces_sample_rate=0.0, send_default_pii=False)
+from . import extras, ops, owner, public, webhooks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -59,6 +64,8 @@ app.include_router(public.router)
 app.include_router(webhooks.router)
 app.include_router(owner.router)
 app.include_router(ops.router)
+app.include_router(extras.router)
+app.include_router(extras.public_router)
 
 
 @app.get("/widget.js")

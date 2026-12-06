@@ -64,6 +64,18 @@ The team console is at `https://app.yourdomain.in/ops`. Make a team login once:
 
 Owners never need a login; *Open shop dashboard* lets the team work inside any shop's dashboard.
 
+## 4b. Optional extras
+
+| Feature | Set up |
+|---|---|
+| **Reminder calls** (evening before) | Create an Exotel flow whose first applet is the Voicebot URL; put its id in `EXOTEL_FLOW_ID`. Shops switch it on in Settings → Follow-ups. |
+| **Missed-call rescue** | Calls where the caller hangs up without speaking get a WhatsApp offer of help automatically. For calls Exotel couldn't connect at all, add a Passthru applet on the "no answer / busy" branch with URL `https://api.yourdomain.in/webhooks/exotel/missed?token=<EXOTEL_WS_TOKEN>`. |
+| **Live transfer to the owner** | Put a Connect applet (owner's mobile) after the Voicebot applet. When a caller insists on a person during opening hours, Riya ends the bot leg and Exotel connects them. |
+| **Offers** | Create a WhatsApp **Marketing** template with two variables (`{{1}}: {{2}}`) and set `WHATSAPP_MARKETING_TEMPLATE`. Customers who reply STOP are never messaged again. |
+| **Owner app notifications** | `docker compose exec api python -m alaap.admin vapid-keys`, put the two keys in `.env`. Owners open the dashboard on their phone, "Add to Home Screen", then Settings → Connections → Turn on notifications. |
+| **Error alerts** | Set `SENTRY_DSN` (free Sentry plan is enough). |
+| **Legal pages** | Fill `NEXT_PUBLIC_COMPANY_*` and rebuild the dashboard; until then /privacy, /terms and /refunds show a "draft" banner. Get them reviewed by a lawyer. |
+
 ## 5. Going from free to paid
 
 Nothing in the code changes. Edit `.env`, then `docker compose up -d`:

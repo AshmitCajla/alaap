@@ -238,7 +238,8 @@
     const out = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
     const gain = out.createGain(), analyser = out.createAnalyser(); analyser.fftSize = 512;
     gain.connect(analyser); analyser.connect(out.destination);
-    let playAt = 0, sources = [], mic = null, muted = false, micLevel = 0, state = "connecting", raf = 0, micBlocked = false;
+    let playAt = 0, sources = [], mic = null, muted = false, micLevel = 0, state = "connecting", raf = 0, micBlocked = false,
+      transferred = false;
     const started = Date.now();
     const timer = setInterval(() => {
       const s = Math.floor((Date.now() - started) / 1000);
@@ -287,6 +288,8 @@
         };
       } else if (m.event === "clear") {
         sources.forEach((s) => { try { s.stop(); } catch (_) {} }); sources = []; playAt = 0;
+      } else if (m.event === "transfer") {
+        transferred = true; statusEl.textContent = "Connecting you to the shop…";
       } else if (m.event === "state") {
         state = m.state; if (!micBlocked) statusEl.textContent = S[m.state] || "";
       } else if (m.event === "transcript") {
@@ -301,6 +304,7 @@
       if (mic) mic.stop(); cancelAnimationFrame(raf); clearInterval(timer);
       setTimeout(() => out.close(), 300);
       screen.classList.remove("on"); call = null; add("Call ended", "n");
+      if (transferred) add(info.phone ? `To talk to the shop directly, call ${info.phone}.` : "The shop will call you back.", "n");
     };
     ws.onclose = () => {
       // let the goodbye finish playing before closing the screen

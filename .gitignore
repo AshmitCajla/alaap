@@ -18,3 +18,7 @@ dashboard/.next/
 
 # Personal drafts, never pushed
 private/
+
+# Root-level tooling deps (agentic-demo, used to render brag videos) and render intermediates
+node_modules/
+brag-output/**/work/

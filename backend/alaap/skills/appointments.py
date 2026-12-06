@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import models, notify
+from .. import announce, models, notify
 from ..scheduling import check_booking, free_slots, lock_staff_for, parse_date, parse_dt
 from ..timeutil import FMT, speakable
 from .base import (READBACK_NEXT, UNVERIFIED_NOTE, Context, Skill, Tool, ToolError, business, may_access,
@@ -102,6 +102,7 @@ def do_book(ctx: Context, s: Session, a: dict) -> dict:
     s.add(appt)
     s.flush()
     notify.appointment_messages(s, biz, appt, "confirmation")
+    announce.booking(s, biz, appt)
     ctx.outcome = "booked"
     return {"done": "booked", "ref": appt.ref,
             "say": f"Booked. Reference number {appt.ref}. A WhatsApp confirmation is on its way."}
@@ -118,6 +119,7 @@ def do_reschedule(ctx: Context, s: Session, a: dict) -> dict:
     s.refresh(appt)
     notify.cancel_reminders(s, appt.id)
     notify.appointment_messages(s, biz, appt, "change")
+    announce.booking(s, biz, appt, "booking_change")
     ctx.outcome = "rescheduled"
     return {"done": "rescheduled", "ref": appt.ref, "say": "Moved. A WhatsApp with the new time is on its way."}
 
@@ -129,6 +131,7 @@ def do_cancel(ctx: Context, s: Session, a: dict) -> dict:
     notify.cancel_reminders(s, appt.id)
     notify.queue(s, biz, appt.customer.phone, "cancellation",
                  f"Your booking {appt.ref} at {biz.name} is cancelled.", appointment_id=appt.id)
+    announce.booking(s, biz, appt, "booking_cancel")
     ctx.outcome = "cancelled"
     return {"done": "cancelled", "ref": appt.ref, "say": "Cancelled."}
 

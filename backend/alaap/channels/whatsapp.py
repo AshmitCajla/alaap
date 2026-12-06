@@ -61,10 +61,11 @@ def needs_template(err: Exception) -> bool:
         return False
 
 
-def send_template(phone_number_id: str, to: str, business_name: str, text: str) -> str:
-    """Business-initiated message via the approved utility template ("Update from {{1}}: {{2}}")."""
+def send_template(phone_number_id: str, to: str, business_name: str, text: str, name: str | None = None) -> str:
+    """Business-initiated message via an approved template with two body variables ("Update from {{1}}: {{2}}").
+    Utility template by default; offers must use the marketing template (WHATSAPP_MARKETING_TEMPLATE)."""
     body = {"messaging_product": "whatsapp", "to": _intl(to), "type": "template", "template": {
-        "name": config.WHATSAPP_TEMPLATE_NAME, "language": {"code": config.WHATSAPP_TEMPLATE_LANG},
+        "name": name or config.WHATSAPP_TEMPLATE_NAME, "language": {"code": config.WHATSAPP_TEMPLATE_LANG},
         "components": [{"type": "body", "parameters": [
             {"type": "text", "text": business_name[:60]},
             {"type": "text", "text": " ".join(text.split())[:1000]}]}]}}  # template params can't contain newlines
@@ -165,8 +166,34 @@ def _read(phone_number_id: str, sender: str, msg: dict) -> tuple[str | None, boo
     return None, False
 
 
+STOP_WORDS = {"STOP", "UNSUBSCRIBE", "BAND KARO", "OFFERS BAND", "NO OFFERS"}
+START_WORDS = {"START", "SUBSCRIBE"}
+
+
+def opt_in_out(biz: models.Business, sender: str, text: str) -> str | None:
+    """STOP / START for offers. Returns the reply to send, or None if the message isn't one of those."""
+    word = " ".join(text.upper().split()).strip(".! ")
+    if word not in STOP_WORDS | START_WORDS:
+        return None
+    stop = word in STOP_WORDS
+    with db.session() as s:
+        cust = s.scalar(select(models.Customer).where(models.Customer.business_id == biz.id,
+                                                      models.Customer.phone == sender))
+        if not cust:
+            cust = models.Customer(business_id=biz.id, name="Customer", phone=sender)
+            s.add(cust)
+        cust.opted_out = stop
+    return (f"Theek hai, ab {biz.name} se offers nahi aayenge. Booking ya sawaal ke liye kabhi bhi likhiye." if stop
+            else f"Done! {biz.name} ke offers phir se milenge. Band karne ke liye STOP likhiye.")
+
+
 def _converse(phone_number_id: str, biz: models.Business, sender: str, text: str, owner: bool, voice_in: bool,
               label: bool = False) -> None:
+    if not owner:
+        answer = opt_in_out(biz, sender, text)
+        if answer:
+            send_text(phone_number_id, sender, labelled(biz, answer) if label or on_shared(biz) else answer)
+            return
     cid = _conversation_for(biz, sender, owner)
     reply = get_engine().reply(cid, text)
     send_text(phone_number_id, sender, labelled(biz, reply.text) if label else reply.text)

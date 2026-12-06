@@ -167,6 +167,24 @@ def set_stock(ctx, s, product_id, stock):
     return {"done": "updated", "product": p.name, "stock": p.stock}
 
 
+def list_open_questions(ctx, s):
+    rows = s.scalars(select(models.Question).where(models.Question.business_id == ctx.business_id,
+                                                   models.Question.status == "open").order_by(models.Question.id)).all()
+    return {"questions": [{"id": q.id, "question": q.text, "times_asked": q.asked} for q in rows]}
+
+
+def answer_question(ctx, s, question_id, answer):
+    q = s.get(models.Question, int(question_id))
+    if not q or q.business_id != ctx.business_id:
+        raise ToolError(f"No question Q{question_id}. Use list_open_questions.")
+    answer = " ".join(str(answer).split())
+    if not answer:
+        raise ToolError("Give the answer.")
+    s.add(models.Faq(business_id=ctx.business_id, question=q.text[:200], answer=answer[:1000]))
+    q.status, q.answer, q.answered_at = "answered", answer, ctx.now()
+    return {"done": "saved", "say": f"Confirm in one line that Riya will now answer this herself."}
+
+
 def prepare_close_day(ctx, s, date, note=None, move_appointments_to=None):
     biz = business(s, ctx)
     d = parse_date(date)
@@ -229,6 +247,8 @@ SKILL = Skill(
         "away with update_item / add_item / set_hours / remember_fact and confirm in one line what changed.",
         "Update order status or stock when asked; if the owner doesn't give an order number, find it with "
         "list_open_orders (if only one fits, use it). Be brief; the owner is busy.",
+        "Questions customers asked that you couldn't answer are numbered Q1, Q2... When the owner replies like "
+        "'Q12: bridal 15000 se shuru', or answers one after list_open_questions, save it with answer_question.",
     ],
     tools=[
         Tool("get_stats", "Numbers for a day: bookings, orders, value, leads, open tickets.",
@@ -257,6 +277,12 @@ SKILL = Skill(
              {"weekday": {"type": "integer", "description": "0 = Monday ... 6 = Sunday"},
               "opens": {"type": "string", "description": "HH:MM"}, "closes": {"type": "string", "description": "HH:MM"},
               "closed": {"type": "boolean"}}, ["weekday"], set_hours),
+        Tool("list_open_questions", "Customer questions you couldn't answer, waiting for the owner.",
+             {}, [], list_open_questions),
+        Tool("answer_question", "Save the owner's answer to an open question; customers get it from now on.",
+             {"question_id": {"type": "integer", "description": "The number after Q"},
+              "answer": {"type": "string", "description": "The answer, in the owner's words"}},
+             ["question_id", "answer"], answer_question),
         Tool("prepare_close_day", "Plan closing the business for a day and moving its appointments. Saves nothing.",
              {"date": {"type": "string", "description": "YYYY-MM-DD"}, "note": {"type": "string"},
               "move_appointments_to": {"type": "string", "description": "YYYY-MM-DD; default next open day"}},

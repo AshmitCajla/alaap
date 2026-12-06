@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from .. import models, notify, payments
+from .. import announce, models, notify, payments
 from ..scheduling import hours_on, parse_date
 from ..timeutil import WEEKDAYS, now
 from .base import (READBACK_NEXT, UNVERIFIED_NOTE, Context, Skill, Tool, ToolError, business, may_access, new_ref,
@@ -163,6 +163,7 @@ def do_order(ctx: Context, s, a: dict) -> dict:
         except Exception:
             log.exception("payment link failed for order %s", order.ref)
             say += " The payment link will follow shortly."
+    announce.order(s, biz, order)
     notify.owner_alert(s, biz, f"New order {order.ref}: Rs {order.total_inr}, {order.slot_date:%d %b} "
                                f"{order.slot_label}, {order.payment_method.upper()}")
     ctx.outcome = "ordered"

@@ -5,9 +5,11 @@ import { API, api } from "../../../lib/api";
 import { useMe } from "../../../lib/Shell";
 import { PageHead, Skeleton, useToast } from "../../../lib/ui";
 import VoicePicker from "../../../lib/VoicePicker";
+import { ConnectionsTab, DataTab, FollowupsTab, TeamTab } from "../../../lib/SettingsExtra";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const TABS = ["Business", "Voice & assistant", "Skills", "Hours", "Services & staff", "Catalog & delivery", "FAQs", "Channels", "Account & privacy"];
+const TABS = ["Business", "Voice & assistant", "Follow-ups", "Skills", "Hours", "Services & staff", "Catalog & delivery", "FAQs", "Channels",
+  "Connections", "Team", "Data", "Account & privacy"];
 
 function AccountTab() {
   const [pw, setPw] = useState({ current: "", new: "" });
@@ -87,6 +89,10 @@ export default function Settings() {
       {tab === "Voice & assistant" && <VoiceTab b={b} s={s} setS={setS} save={save} />}
 
       {tab === "Account & privacy" && <AccountTab />}
+      {tab === "Follow-ups" && <FollowupsTab b={b} setB={setB} s={s} setS={setS} save={save} />}
+      {tab === "Team" && <TeamTab />}
+      {tab === "Connections" && <ConnectionsTab />}
+      {tab === "Data" && <DataTab />}
 
       {tab === "Skills" && (
         <div className="card" style={{ maxWidth: 640 }}>

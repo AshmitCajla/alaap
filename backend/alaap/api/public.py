@@ -56,7 +56,7 @@ def public_info(slug: str):
     biz = _business(slug)
     return {"slug": biz.slug, "name": biz.name, "kind": biz.kind, "city": biz.city,
             "voice": bool(speech.provider()), "assistant": assistant_name(biz), "female": is_female(biz),
-            "skills": biz.skill_list()}
+            "skills": biz.skill_list(), "phone": biz.phone}
 
 
 class StartChat(BaseModel):
@@ -131,24 +131,46 @@ async def exotel_call(ws: WebSocket, biz: str | None = None):
     """Exotel Voicebot applet URL: wss://<host>/ws/exotel?biz=<slug>&token=<EXOTEL_WS_TOKEN>"""
     import hmac
 
+    import asyncio
+    import json
+    import logging
+
     await ws.accept()
     token = ws.query_params.get("token") or ""
+    to = ws.query_params.get("to")
+    pending: list[dict] = []
+    if not token:
+        # Exotel's Voicebot applet strips the query string from the URL and sends those values as
+        # start.custom_parameters instead, so read up to the start event and take them from there.
+        try:
+            for _ in range(5):
+                ev = json.loads(await asyncio.wait_for(ws.receive_text(), 10))
+                pending.append(ev)
+                if ev.get("event") == "start":
+                    cp = (ev.get("start") or {}).get("custom_parameters") or {}
+                    token, biz = str(cp.get("token") or ""), biz or cp.get("biz")
+                    break
+        except Exception:
+            pass
     if not config.EXOTEL_WS_TOKEN or not hmac.compare_digest(token, config.EXOTEL_WS_TOKEN):
+        logging.getLogger("alaap.voice").warning("Exotel socket refused: bad or missing token")
         await ws.close(code=1008, reason="bad token")  # only Exotel knows the token, so caller ID can be trusted
         return
     # One Exotel flow can serve every shop: without ?biz=, the shop is found from the number dialled
     # (Exotel's `start` event carries it), so Alaap-managed numbers need no per-shop setup.
-    biz_id = business_for_call(biz, ws.query_params.get("to"))
+    biz_id = business_for_call(biz, to)
     if biz and not biz_id:
         await ws.close(code=1008)
         return
-    await CallSession(ws, biz_id, trust_caller_id=True).run()
+    session = CallSession(ws, biz_id, trust_caller_id=True)
+    session.pending = pending
+    await session.run()
 
 
 # ---------- payments ----------
 
 def mark_paid(link_id: str) -> str | None:
-    from .. import notify
+    from .. import announce, notify
 
     with db.session() as s:
         order = s.scalar(select(models.Order).where(models.Order.payment_link_id == link_id))
@@ -160,6 +182,7 @@ def mark_paid(link_id: str) -> str | None:
             notify.queue(s, biz, order.customer.phone, "payment_received",
                          f"Payment of Rs {order.total_inr} received for order {order.ref}. Thank you!", order_id=order.id)
             notify.owner_alert(s, biz, f"Order {order.ref} paid: Rs {order.total_inr} (UPI)")
+            announce.paid(s, biz, order)
         return order.ref
 
 

@@ -59,6 +59,8 @@ WHATSAPP_API_VERSION = env("WHATSAPP_API_VERSION", "v21.0")
 # Create a "Utility" template with two body variables, e.g. "Update from {{1}}: {{2}}", and name it here.
 WHATSAPP_TEMPLATE_NAME = env("WHATSAPP_TEMPLATE_NAME")
 WHATSAPP_TEMPLATE_LANG = env("WHATSAPP_TEMPLATE_LANG", "en")
+# Offers / festival broadcasts need a separate MARKETING-category template with the same two variables.
+WHATSAPP_MARKETING_TEMPLATE = env("WHATSAPP_MARKETING_TEMPLATE")
 # Alaap's own WhatsApp number, shared by every managed shop that has no number of its own. Customers reach a
 # shop through its code (the QR poster opens wa.me/<number>?text=<CODE>); owners send menus here to get set up.
 WHATSAPP_SHARED_NUMBER_ID = env("WHATSAPP_SHARED_NUMBER_ID")  # Meta phone-number ID
@@ -81,6 +83,18 @@ EXOTEL_API_TOKEN = env("EXOTEL_API_TOKEN")
 EXOTEL_SUBDOMAIN = env("EXOTEL_SUBDOMAIN", "api.exotel.com")
 # Secret in the Voicebot URL (…/ws/exotel?biz=SLUG&token=THIS). Phone calls are refused without it.
 EXOTEL_WS_TOKEN = env("EXOTEL_WS_TOKEN")
+# Outbound reminder calls: an Exotel flow (App Bazaar) whose first applet is the Voicebot URL above.
+EXOTEL_FLOW_ID = env("EXOTEL_FLOW_ID")
+# Shop (slug) that answers calls on a number no shop owns, e.g. Exotel trial numbers that change per call.
+EXOTEL_DEFAULT_BIZ = env("EXOTEL_DEFAULT_BIZ")
+
+# Installable owner app: web push (python -m alaap.admin vapid-keys prints a pair).
+VAPID_PUBLIC_KEY = env("VAPID_PUBLIC_KEY")
+VAPID_PRIVATE_KEY = env("VAPID_PRIVATE_KEY")
+VAPID_SUBJECT = env("VAPID_SUBJECT", "mailto:support@example.com")
+
+# Error alerts: errors in the API and the jobs worker go to Sentry when this is set.
+SENTRY_DSN = env("SENTRY_DSN")
 
 # Who may call the API from a browser. The widget/customer endpoints are public by design.
 CORS_ORIGINS = [o.strip() for o in env("CORS_ORIGINS", "*").split(",") if o.strip()]

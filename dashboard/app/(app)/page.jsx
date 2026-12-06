@@ -6,7 +6,7 @@ import {
   ArrowRight, CalendarCheck, CheckCircle2, Clock, Gauge, Hand, IndianRupee, Inbox, MessagesSquare, Rocket, Send, ShoppingBag, Target, Zap,
 } from "lucide-react";
 import { api, pct, rupees } from "../../lib/api";
-import { Pill, useData, useMe } from "../../lib/Shell";
+import { Pill, useData, useMe, useT } from "../../lib/Shell";
 import { ChannelIcon, Empty, ErrorBox, PageHead, Seg, Skeleton, Stat, dayLabel, time12, useToast, when } from "../../lib/ui";
 
 function hello() {
@@ -16,7 +16,11 @@ function hello() {
 
 export default function Home() {
   const me = useMe();
+  const { t } = useT();
   const toast = useToast();
+  const [reportMonth, setReportMonth] = useState("this");
+  const lastMonth = (() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
+  const report = useData(reportMonth === "this" ? "/api/report/monthly" : `/api/report/monthly?month=${lastMonth}`, [reportMonth]);
   const [days, setDays] = useState(7);
   const { data: o, error } = useData(`/api/overview?days=${days}`, [days]);
   const { data: setup } = useData("/api/setup/status");
@@ -35,9 +39,9 @@ export default function Home() {
 
   return (
     <>
-      <PageHead title={`${hello()}${first && !me.user.support ? `, ${first}` : ""}`}
-                sub={`Here's what your assistant did for ${me.business.name}.`}>
-        <Seg value={days} onChange={setDays} options={[[1, "Today"], [7, "7 days"], [30, "30 days"]]} />
+      <PageHead title={`${t(hello())}${first && !me.user.support ? `, ${first}` : ""}`}
+                sub={`${t("Here's what your assistant did for")} ${me.business.name}.`}>
+        <Seg value={days} onChange={setDays} options={[[1, t("Today")], [7, t("7 days")], [30, t("30 days")]]} />
       </PageHead>
 
       {setup && setup.done < setup.total && nextStep && (
@@ -45,31 +49,31 @@ export default function Home() {
           <div className="row between" style={{ alignItems: "flex-start", gap: 16 }}>
             <div style={{ flex: 1, minWidth: 240 }}>
               <div className="row" style={{ gap: 8, marginBottom: 6 }}><Rocket size={18} color="var(--brand)" />
-                <b>Finish setting up</b><span className="badge">{setup.done} of {setup.total} done</span></div>
+                <b>{t("Finish setting up")}</b><span className="badge">{setup.done} of {setup.total} done</span></div>
               <div className="progress" style={{ margin: "8px 0 10px", maxWidth: 420 }}><div style={{ width: `${(setup.done / setup.total) * 100}%` }} /></div>
               <div className="small">Next: <b>{nextStep.label}</b> <span className="muted">— {nextStep.hint}</span></div>
             </div>
-            <Link className="btn" href="/setup">Continue <ArrowRight size={16} /></Link>
+            <Link className="btn" href="/setup">{t("Continue")} <ArrowRight size={16} /></Link>
           </div>
         </div>
       )}
 
       {!o ? <Skeleton rows={2} height={110} /> : (<>
         <div className="grid-4">
-          <Stat star icon={CalendarCheck} label="Booked by Alaap" value={o.north_star}
+          <Stat star icon={CalendarCheck} label={t("Booked by Alaap")} value={o.north_star}
                 hint={`${o.bookings_by_alaap} appointment${o.bookings_by_alaap === 1 ? "" : "s"}${skills.has("orders") ? ` · ${o.orders_by_alaap} orders` : ""}`} />
-          <Stat icon={IndianRupee} label="Business brought in" value={rupees(o.value_inr)} hint="at your listed prices" />
-          <Stat icon={MessagesSquare} label="Customers answered" value={o.conversations}
+          <Stat icon={IndianRupee} label={t("Business brought in")} value={rupees(o.value_inr)} hint="at your listed prices" />
+          <Stat icon={MessagesSquare} label={t("Customers answered")} value={o.conversations}
                 hint={Object.entries(o.channels).map(([k, v]) => `${v} ${k === "web" ? "web chat" : k}`).join(" · ") || "none yet"} />
-          <Stat icon={Inbox} label="Waiting for you" value={o.open_tickets + (o.new_leads || 0)}
+          <Stat icon={Inbox} label={t("Waiting for you")} value={o.open_tickets + (o.new_leads || 0)}
                 hint={<><Link href="/inbox">{o.open_tickets} callback{o.open_tickets === 1 ? "" : "s"}</Link>{skills.has("leads") && <> · <Link href="/leads">{o.new_leads} new leads</Link></>}</>} />
         </div>
 
         <div className="grid-2 section">
           <div className="card pad-0">
             <div className="card-head">
-              <h2>{upcoming ? "Coming up" : openOrders ? "Orders to deliver" : "Latest conversations"}</h2>
-              <Link className="btn plain small" href={upcoming ? "/appointments" : openOrders ? "/orders" : "/conversations"}>See all <ArrowRight size={14} /></Link>
+              <h2>{upcoming ? t("Coming up") : openOrders ? "Orders to deliver" : t("Latest conversations")}</h2>
+              <Link className="btn plain small" href={upcoming ? "/appointments" : openOrders ? "/orders" : "/conversations"}>{t("See all")} <ArrowRight size={14} /></Link>
             </div>
             {upcoming ? (upcoming.length ? <div className="list">{upcoming.map((a) => (
               <div key={a.id} className="list-row">
@@ -87,8 +91,8 @@ export default function Home() {
           </div>
 
           <div className="card pad-0">
-            <div className="card-head"><h2>{upcoming || openOrders ? "Latest conversations" : "Busiest days"}</h2>
-              <Link className="btn plain small" href="/conversations">All <ArrowRight size={14} /></Link></div>
+            <div className="card-head"><h2>{upcoming || openOrders ? t("Latest conversations") : "Busiest days"}</h2>
+              <Link className="btn plain small" href="/conversations">{t("All")} <ArrowRight size={14} /></Link></div>
             {upcoming || openOrders ? <ConvList convs={convs.data} /> : <Chart o={o} />}
           </div>
         </div>
@@ -102,7 +106,7 @@ export default function Home() {
         )}
 
         <div className="section">
-          <div className="section-head"><h2>How well it's working</h2></div>
+          <div className="section-head"><h2>{t("How well it's working")}</h2></div>
           <div className="grid-4">
             <Stat icon={CheckCircle2} label="Finished the job" value={pct(o.task_completion_rate)} hint="booked, ordered or answered fully · aim for 80%+" />
             <Stat icon={Hand} label="Handled without you" value={o.handoff_rate == null ? "—" : pct(1 - o.handoff_rate)} hint="calls not passed to you · aim for 85%+" />
@@ -112,6 +116,15 @@ export default function Home() {
             </Stat>
           </div>
         </div>
+
+        {report.data && (
+          <div className="card hl section">
+            <div className="section-head"><h2>{reportMonth === "this" ? t("This month") : t("Last month")}</h2>
+              <Seg value={reportMonth} onChange={setReportMonth} options={[["this", t("This month")], ["last", t("Last month")]]} /></div>
+            <p style={{ fontSize: 16, margin: 0 }}>{report.data.conversations ? report.data.text : "No customer conversations in this month yet."}</p>
+            <p className="small muted" style={{ margin: "8px 0 0" }}>On the 1st of each month this report also comes to your WhatsApp.</p>
+          </div>
+        )}
 
         <div className="card section row between">
           <div className="row" style={{ gap: 12 }}><div className="avatar"><Send size={16} /></div>

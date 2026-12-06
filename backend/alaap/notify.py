@@ -24,6 +24,9 @@ def queue(s: Session, biz: models.Business, to_phone: str | None, kind: str, bod
 
 def owner_alert(s: Session, biz: models.Business, body: str) -> None:
     queue(s, biz, biz.owner_phone, "owner_alert", body)
+    from . import push  # also to the owner app on their phone, if they installed it
+
+    push.notify_later(biz.id, biz.name, body)
 
 
 def cancel_reminders(s: Session, appointment_id: int) -> None:

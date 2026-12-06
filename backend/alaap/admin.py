@@ -7,6 +7,7 @@
   python -m alaap.admin deactivate SLUG               # stop a business answering (keeps its data)
   python -m alaap.admin seed-demo                     # add the three demo businesses
   python -m alaap.admin create-operator EMAIL [NAME]  # an Alaap team login for the operator console (/ops)
+  python -m alaap.admin vapid-keys                    # keys for push notifications in the owner app
   python -m alaap.admin demo-reset                    # WIPE a *demo* database and fill it with fresh demo data
 """
 
@@ -29,6 +30,12 @@ def main(argv: list[str]) -> int:
         problems = config.check()
         print("\n".join(problems) if problems else "All good.")
         return 1 if any(p.startswith("FATAL") for p in problems) else 0
+    if cmd == "vapid-keys":
+        from . import push
+
+        pub, priv = push.generate_keys()
+        print(f"VAPID_PUBLIC_KEY={pub}\nVAPID_PRIVATE_KEY={priv}\n(put both in .env; keep the private one secret)")
+        return 0
     if cmd == "demo-reset":
         if "demo" not in config.DATABASE_URL and "--force" not in args:
             print(f"Refusing: DATABASE_URL ({config.DATABASE_URL}) doesn't look like a demo database.\n"

@@ -9,3 +9,5 @@ python-multipart==0.0.33
 pyjwt==2.15.1
 python-dotenv==1.2.4
 websockets==17.4
+pywebpush==2.5.0
+sentry-sdk[fastapi]==2.75.0

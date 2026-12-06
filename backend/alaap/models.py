@@ -44,6 +44,10 @@ class Business(Base):
     code: Mapped[str | None] = mapped_column(String(12), unique=True)  # shop code on Alaap's shared WhatsApp
     stage: Mapped[str | None] = mapped_column(String(20), default="live")  # setup | review | live
     ops_notes: Mapped[str | None] = mapped_column(Text)
+    google_review_url: Mapped[str | None] = mapped_column(Text)        # happy customers are sent here after a visit
+    reminder_calls: Mapped[bool | None] = mapped_column(Boolean, default=False)  # Riya calls the evening before
+    calendar_token: Mapped[str | None] = mapped_column(String(40), unique=True)  # private .ics feed
+    report_sent_for: Mapped[str | None] = mapped_column(String(7))      # "YYYY-MM" of the last monthly report
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
@@ -67,6 +71,17 @@ class OwnerUser(Base):
     email: Mapped[str] = mapped_column(String(200), unique=True)
     name: Mapped[str | None] = mapped_column(String(100))
     password_hash: Mapped[str] = mapped_column(String(300))
+    role: Mapped[str | None] = mapped_column(String(10), default="owner")  # owner | staff
+
+
+class Membership(Base):
+    """Extra shops (branches) a login can switch to. The login's own business_id is its home shop."""
+    __tablename__ = "membership"
+    __table_args__ = (UniqueConstraint("user_id", "business_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("owner_user.id"))
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"))
+    role: Mapped[str] = mapped_column(String(10), default="owner")
 
 
 class BusinessHours(Base):
@@ -132,6 +147,7 @@ class Customer(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     winback_sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+    opted_out: Mapped[bool | None] = mapped_column(Boolean, default=False)  # replied STOP to offers
 
 
 class Appointment(Base):
@@ -278,6 +294,7 @@ class Conversation(Base):
     last_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime)
     call_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    mood: Mapped[str | None] = mapped_column(String(20))  # "upset" once the customer sounds angry
     messages = relationship("Message", order_by="Message.id", cascade="all, delete-orphan")
 
 
@@ -362,4 +379,75 @@ class Intake(Base):
     media_path: Mapped[str | None] = mapped_column(Text)
     extracted: Mapped[str | None] = mapped_column(Text)  # JSON from onboarding.extract, ready to review
     status: Mapped[str] = mapped_column(String(20), default="new")  # new | applied | done | discarded
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Question(Base):
+    """Something a customer asked that Riya couldn't answer from the profile. The owner's answer becomes a fact."""
+    __tablename__ = "question"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"))
+    text: Mapped[str] = mapped_column(Text)
+    customer_phone: Mapped[str | None] = mapped_column(String(20))
+    conversation_id: Mapped[int | None] = mapped_column(Integer)
+    asked: Mapped[int] = mapped_column(Integer, default=1)  # how many times it came up
+    status: Mapped[str] = mapped_column(String(12), default="open")  # open | answered | dismissed
+    answer: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    rating: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[str | None] = mapped_column(Text)
+    conversation_id: Mapped[int | None] = mapped_column(Integer)
+    review_link_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Announcement(Base):
+    """Something the shop's soundbox (an open Soundbox page at the counter) says out loud."""
+    __tablename__ = "announcement"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30))  # booking, booking_change, booking_cancel, order, paid, alert, ...
+    text: Mapped[str] = mapped_column(Text)  # what is shown and spoken (Hinglish; numbers are spoken by for_speech)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class Campaign(Base):
+    """An offer / festival message sent to past customers who haven't opted out."""
+    __tablename__ = "campaign"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"))
+    text: Mapped[str] = mapped_column(Text)
+    audience: Mapped[str] = mapped_column(String(20))  # all | recent | lapsed
+    sent_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class ResetCode(Base):
+    """One-time password-reset code sent to the owner's WhatsApp."""
+    __tablename__ = "reset_code"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("owner_user.id"))
+    code_hash: Mapped[str] = mapped_column(String(300))
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PushSubscription(Base):
+    """A browser/phone that asked for push notifications (installable owner app)."""
+    __tablename__ = "push_subscription"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("owner_user.id"))
+    business_id: Mapped[int] = mapped_column(ForeignKey("business.id"))
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

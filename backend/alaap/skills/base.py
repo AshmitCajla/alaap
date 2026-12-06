@@ -35,6 +35,8 @@ class Context:
     outcome: str | None = None         # what this conversation achieved
     handoff: bool = False              # a human should take over (urgent call transfer)
     end_call: bool = False
+    mood: str | None = None            # "upset" once the customer sounds angry (owner alerted once)
+    note: str | None = None            # why this conversation exists, e.g. an outbound reminder call
 
     def to_dict(self) -> dict:
         return asdict(self)

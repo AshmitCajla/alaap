@@ -10,13 +10,13 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from .. import auth, billing, config, db, jobs, managed, metrics, models, onboarding, ratelimit
-from ..engine import get_engine
+from ..engine import assistant_name, get_engine
 from ..scheduling import parse_date
 from ..skills import DEFAULT_SKILLS, PLANS, REGISTRY
 from ..skills import owner as owner_skill
 from ..skills.base import Context, ToolError, normalise_phone
 from ..timeutil import FMT, now
-from .deps import Owner, current_owner
+from .deps import Owner, current_owner, owner_only, role_of
 
 router = APIRouter(prefix="/api")
 
@@ -96,12 +96,19 @@ def me(owner: Owner = Depends(current_owner)):
     with db.session() as s:
         biz = _biz(s, owner)
         user = s.get(models.OwnerUser, owner.user_id) if owner.user_id else None
-        return {"user": {"name": user.name, "email": user.email} if user else
-                        {"name": "Alaap team", "email": None, "support": True},
+        branches = []
+        if user:
+            ids = [user.business_id] + list(s.scalars(select(models.Membership.business_id).where(
+                models.Membership.user_id == user.id)))
+            branches = [{"id": b.id, "name": b.name, "city": b.city} for b in
+                        s.scalars(select(models.Business).where(models.Business.id.in_(ids)).order_by(models.Business.id))]
+        return {"user": {"name": user.name, "email": user.email, "role": role_of(owner)} if user else
+                        {"name": "Alaap team", "email": None, "support": True, "role": "owner"},
+                "branches": branches,
                 "business": {"id": biz.id, "slug": biz.slug, "name": biz.name, "kind": biz.kind, "plan": biz.plan,
                              "skills": biz.skill_list(), "managed": bool(biz.managed), "code": biz.code,
                              "stage": biz.stage or "live", "exotel_number": biz.exotel_number,
-                             "whatsapp_link": managed.whatsapp_link(biz)},
+                             "whatsapp_link": managed.whatsapp_link(biz), "assistant_name": assistant_name(biz)},
                 "plans": {k: {**v, "skills": sorted(v["skills"])} for k, v in PLANS.items()},
                 "all_skills": {k: sk.name for k, sk in REGISTRY.items() if k != "owner"}}
 
@@ -120,6 +127,8 @@ def counts(owner: Owner = Depends(current_owner)):
         items = onboarding.checklist(s, biz)
         return {"open_tickets": s.scalar(select(func.count(models.Ticket.id)).where(
                     models.Ticket.business_id == biz.id, models.Ticket.status == "open")) or 0,
+                "open_questions": s.scalar(select(func.count(models.Question.id)).where(
+                    models.Question.business_id == biz.id, models.Question.status == "open")) or 0,
                 "setup_left": sum(1 for i in items if not i["done"])}
 
 
@@ -301,7 +310,7 @@ def _settings(biz: models.Business) -> dict:
         "business": {k: getattr(biz, k) for k in (
             "name", "kind", "phone", "owner_name", "owner_phone", "owner_language", "address", "city", "languages",
             "about", "skills", "plan", "voice", "whatsapp_phone_number_id", "exotel_number", "slug",
-            "assistant_name", "speech_speed")},
+            "assistant_name", "speech_speed", "google_review_url", "reminder_calls")},
         "hours": [{"weekday": h.weekday, "opens": h.opens, "closes": h.closes} for h in biz.hours],
         "closures": [{"id": c.id, "day": c.day.isoformat(), "note": c.note} for c in biz.closures],
         "services": [{"id": x.id, "name": x.name, "duration_min": x.duration_min, "price_inr": x.price_inr,
@@ -324,7 +333,8 @@ def get_settings(owner: Owner = Depends(current_owner)):
 
 
 EDITABLE = {"name", "phone", "owner_name", "owner_phone", "owner_language", "address", "city", "languages", "about",
-            "skills", "voice", "whatsapp_phone_number_id", "exotel_number", "assistant_name", "speech_speed"}
+            "skills", "voice", "whatsapp_phone_number_id", "exotel_number", "assistant_name", "speech_speed",
+            "google_review_url", "reminder_calls"}
 SECTIONS = {
     "services": (models.Service, ["name", "duration_min", "price_inr", "notes", "active"], "soft"),
     "products": (models.Product, ["name", "aliases", "unit", "price_inr", "stock", "reorder_days", "active"], "soft"),
@@ -336,7 +346,7 @@ SECTIONS = {
 
 
 @router.put("/settings/business")
-def put_business(body: dict, owner: Owner = Depends(current_owner)):
+def put_business(body: dict, owner: Owner = Depends(owner_only)):
     with db.session() as s:
         biz = _biz(s, owner)
         for k, v in body.items():
@@ -346,6 +356,11 @@ def put_business(body: dict, owner: Owner = Depends(current_owner)):
                 v = normalise_phone(v)
             if k == "speech_speed":
                 v = min(1.15, max(0.85, float(v or 1.0)))
+            if k == "reminder_calls":
+                biz.reminder_calls = bool(v) and v not in ("0", "false")
+                continue
+            if k == "google_review_url" and v and not str(v).startswith("https://"):
+                raise HTTPException(400, "The review link must start with https://")
             if k == "assistant_name" and v:
                 v = str(v).strip()[:40]
                 v = v[:1].upper() + v[1:]  # "riya" -> "Riya": it's spoken and shown to customers
@@ -357,7 +372,7 @@ def put_business(body: dict, owner: Owner = Depends(current_owner)):
 
 
 @router.put("/settings/hours")
-def put_hours(body: list[dict], owner: Owner = Depends(current_owner)):
+def put_hours(body: list[dict], owner: Owner = Depends(owner_only)):
     with db.session() as s:
         biz = _biz(s, owner)
         for h in body:
@@ -370,7 +385,7 @@ def put_hours(body: list[dict], owner: Owner = Depends(current_owner)):
 
 
 @router.put("/settings/closures")
-def put_closures(body: list[dict], owner: Owner = Depends(current_owner)):
+def put_closures(body: list[dict], owner: Owner = Depends(owner_only)):
     with db.session() as s:
         biz = _biz(s, owner)
         biz.closures = [models.Closure(day=parse_date(c["day"]), note=c.get("note")) for c in body]
@@ -379,7 +394,7 @@ def put_closures(body: list[dict], owner: Owner = Depends(current_owner)):
 
 
 @router.put("/settings/{section}")
-def put_section(section: str, body: list[dict], owner: Owner = Depends(current_owner)):
+def put_section(section: str, body: list[dict], owner: Owner = Depends(owner_only)):
     """Upsert a list. Rows with an id are updated; new rows created; missing rows deactivated (or deleted)."""
     if section not in SECTIONS:
         raise HTTPException(404)
@@ -488,7 +503,7 @@ async def setup_import_photo(photo: UploadFile = File(...), owner: Owner = Depen
 
 
 @router.post("/setup/apply")
-def setup_apply(body: dict, owner: Owner = Depends(current_owner)):
+def setup_apply(body: dict, owner: Owner = Depends(owner_only)):
     with db.session() as s:
         biz = _biz(s, owner)
         counts = onboarding.apply(s, biz, body)
@@ -536,7 +551,7 @@ class Checkout(BaseModel):
 
 
 @router.post("/billing/checkout")
-def billing_checkout(body: Checkout, owner: Owner = Depends(current_owner)):
+def billing_checkout(body: Checkout, owner: Owner = Depends(owner_only)):
     with db.session() as s:
         try:
             pay = billing.checkout(s, _biz(s, owner), body.plan, body.months)
@@ -550,7 +565,7 @@ def billing_checkout(body: Checkout, owner: Owner = Depends(current_owner)):
 # ---------- privacy ----------
 
 @router.delete("/data/conversations")
-def delete_conversations(owner: Owner = Depends(current_owner)):
+def delete_conversations(owner: Owner = Depends(owner_only)):
     """Delete every transcript for this business (bookings and orders stay)."""
     with db.session() as s:
         ids = list(s.scalars(select(models.Conversation.id).where(models.Conversation.business_id == owner.business_id)))

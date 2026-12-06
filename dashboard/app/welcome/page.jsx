@@ -188,7 +188,8 @@ export default function Welcome() {
 
         <footer className="row between small muted" style={{ padding: "26px 0 40px", borderTop: "1px solid var(--line)" }}>
           <div className="row" style={{ gap: 8 }}><span className="logo" style={{ width: 24, height: 24 }}><Bot size={14} /></span>Alaap · Made in Patiala</div>
-          <div className="row" style={{ gap: 6 }}><ShieldCheck size={14} />Voice by Gnani AI · Callers are told it's an AI assistant and that calls are recorded.</div>
+          <div className="row" style={{ gap: 14 }}><span className="row" style={{ gap: 6 }}><ShieldCheck size={14} />Voice by Gnani AI</span>
+            <Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/refunds">Refunds</Link></div>
         </footer>
       </div>
     </div>

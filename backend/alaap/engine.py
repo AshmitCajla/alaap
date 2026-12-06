@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
-from . import billing, config, db, models
+from . import announce, billing, config, db, models, notify
 from .errors import ToolError
 from .llm import LLM, LLMNotConfigured, parse_args
 from .scheduling import hours_on, next_open_day
@@ -28,6 +28,11 @@ from .state import store
 from .timeutil import FMT, WEEKDAYS, now
 
 log = logging.getLogger("alaap.engine")
+# Words that usually mean an angry customer (Hindi/Punjabi in Roman and native script, and English).
+UPSET = re.compile(r"\b(bekaar|bakwaas|bakwas|ghatiya|bewakoof|pagal|chor|dhokha|fraud|cheat|worst|pathetic|useless|"
+                   r"terrible|disgusting|ridiculous|refund|complaint|shikayat|gussa|naraz|nakli|scam|consumer court|"
+                   r"never again|kabhi nahi aaunga|paise wapas|bura haal)\b|बेकार|बकवास|घटिया|धोखा|शिकायत|गुस्सा|"
+                   r"नाराज़|पैसे वापस|ਬੇਕਾਰ|ਧੋਖਾ|ਸ਼ਿਕਾਇਤ|ਗੁੱਸਾ", re.I)
 BYE = re.compile(r"\b(bye|bas|thank|thanks|shukriya|dhanyavaad|dhanyawad|alvida|rakhta|rakhti|chalo|ok bye)\b|"
                  r"बस|धन्यवाद|शुक्रिया|ਧੰਨਵਾਦ|ਬੱਸ", re.I)
 MAX_TOOL_ROUNDS = 8
@@ -133,11 +138,40 @@ def assistant_name(biz: models.Business) -> str:
     return biz.assistant_name or ("Riya" if is_female(biz) else "Arjun")
 
 
+# Opening lines for shops whose first language isn't Hindi/Punjabi: (phone, with the recording notice; chat).
+GREETINGS = {
+    "english": ("Hello! This is {me} from {biz}. This call is recorded. How can I help you?",
+                "Hello! I'm {me} from {biz}. How can I help?"),
+    "tamil": ("வணக்கம்! {biz} இலிருந்து {me} பேசுகிறேன். இந்த அழைப்பு பதிவு செய்யப்படுகிறது. உங்களுக்கு எப்படி உதவலாம்?",
+              "வணக்கம்! நான் {biz} இலிருந்து {me}. உங்களுக்கு எப்படி உதவலாம்?"),
+    "telugu": ("నమస్కారం! {biz} నుండి {me} మాట్లాడుతున్నాను. ఈ కాల్ రికార్డ్ అవుతోంది. మీకు ఎలా సహాయం చేయగలను?",
+               "నమస్కారం! నేను {biz} నుండి {me}. మీకు ఎలా సహాయం చేయగలను?"),
+    "marathi": ("नमस्कार! {biz} मधून {me} बोलत आहे. हा कॉल रेकॉर्ड होत आहे. मी तुमची कशी मदत करू?",
+                "नमस्कार! मी {biz} मधून {me}. मी तुमची कशी मदत करू?"),
+    "bengali": ("নমস্কার! {biz} থেকে {me} বলছি। এই কলটি রেকর্ড করা হচ্ছে। কীভাবে সাহায্য করতে পারি?",
+                "নমস্কার! আমি {biz} থেকে {me}। কীভাবে সাহায্য করতে পারি?"),
+    "gujarati": ("નમસ્તે! {biz} માંથી {me} બોલું છું. આ કૉલ રેકોર્ડ થઈ રહ્યો છે. હું તમારી કેવી રીતે મદદ કરી શકું?",
+                 "નમસ્તે! હું {biz} માંથી {me}. હું તમારી કેવી રીતે મદદ કરી શકું?"),
+    "kannada": ("ನಮಸ್ಕಾರ! {biz} ಇಂದ {me} ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ಈ ಕರೆ ರೆಕಾರ್ಡ್ ಆಗುತ್ತಿದೆ. ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?",
+                "ನಮಸ್ಕಾರ! ನಾನು {biz} ಇಂದ {me}. ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"),
+    "malayalam": ("നമസ്കാരം! {biz} ൽ നിന്ന് {me} സംസാരിക്കുന്നു. ഈ കോൾ റെക്കോർഡ് ചെയ്യുന്നുണ്ട്. ഞാൻ എങ്ങനെ സഹായിക്കണം?",
+                  "നമസ്കാരം! ഞാൻ {biz} ൽ നിന്ന് {me}. ഞാൻ എങ്ങനെ സഹായിക്കണം?"),
+}
+
+
+def first_language(biz: models.Business) -> str:
+    return (biz.languages or "Hindi").split(",")[0].strip().lower()
+
+
 def greeting(biz: models.Business, channel: str, owner: bool = False, customer: str | None = None) -> str:
     me = assistant_name(biz)
     speaking = "bol rahi hoon" if is_female(biz) else "bol raha hoon"
     if owner:
         return f"Namaste {biz.owner_name or 'ji'}! Bataiye, aaj kya dekhna hai?"
+    lang = first_language(biz)
+    if lang in GREETINGS:
+        phone, chat = GREETINGS[lang]
+        return (phone if channel == "phone" else chat).format(me=me, biz=biz.name)
     punjabi = biz.languages.lower().startswith("punjabi")
     who = f" {customer} ji" if customer else " ji"
     hello = f"Sat Sri Akal{who}!" if punjabi else f"Namaste{who}!"
@@ -146,6 +180,38 @@ def greeting(biz: models.Business, channel: str, owner: bool = False, customer: 
         ask = "Bataiye, aaj kya karwana hai?" if customer else "Bataiye, kya seva karoon?"
         return f"{hello} {biz.name} se {me} {speaking}, call record ho rahi hai. {ask}"
     return f"{hello} Main {me}, {biz.name} se. Bataiye, kaise madad karoon?"
+
+
+def reminder_greeting(biz: models.Business, appt: models.Appointment) -> tuple[str, str]:
+    """Opening line and instructions for an outbound reminder call the evening before."""
+    me = assistant_name(biz)
+    speaking = "bol rahi hoon" if is_female(biz) else "bol raha hoon"
+    hello = (f"Namaste {appt.customer.name} ji! {biz.name} se {me} {speaking}, call record ho rahi hai. "
+             f"Kal {appt.start_at:%H:%M} baje aapka {appt.service.name} appointment hai. Aap aa rahe hain na?")
+    note = (f"This is an outbound reminder call YOU made for booking ref {appt.ref} ({appt.service.name} with "
+            f"{appt.staff.name}, {appt.start_at:%Y-%m-%d %H:%M}). If they're coming, thank them and say goodbye. If "
+            f"not, offer to move it (prepare_reschedule) or cancel it (prepare_cancellation). Keep it short.")
+    return hello, note
+
+
+def missed_call_rescue(s, biz: models.Business, phone: str | None) -> bool:
+    """A caller hung up before saying anything: offer help on WhatsApp (once a day per number)."""
+    phone = normalise_phone(phone)
+    if not phone or not biz.active:
+        return False
+    since = now(biz.timezone) - timedelta(hours=24)
+    if s.scalar(select(models.Outbox.id).where(models.Outbox.business_id == biz.id, models.Outbox.to_phone == phone,
+                                               models.Outbox.kind == "missed_call", models.Outbox.created_at >= since)):
+        return False
+    if s.scalar(select(models.Customer.opted_out).where(models.Customer.business_id == biz.id,
+                                                        models.Customer.phone == phone)):
+        return False
+    me = assistant_name(biz)
+    notify.queue(s, biz, phone, "missed_call",
+                 f"Namaste! Aapne abhi {biz.name} ko call kiya tha, par baat nahi ho paayi. {me} yahin WhatsApp par "
+                 f"madad kar sakti hai: booking, rates, timings. Bas yahan likhiye.")
+    announce.missed_call(s, biz, me)
+    return True
 
 
 def profile_text(biz: models.Business, today) -> str:
@@ -241,7 +307,7 @@ class Engine:
     # ---------- lifecycle ----------
 
     def start(self, business_id: int, channel: str = "web", caller_phone: str | None = None,
-              owner: bool = False, verified: bool = False) -> Reply:
+              owner: bool = False, verified: bool = False, purpose: dict | None = None) -> Reply:
         """verified=True only when caller_phone comes from real caller ID (Exotel, WhatsApp)."""
         phone = normalise_phone(caller_phone)
         with db.session() as s:
@@ -257,9 +323,13 @@ class Engine:
             s.add(conv)
             s.flush()
             hello = greeting(biz, channel, owner, known or None)
+            note = None
+            appt = s.get(models.Appointment, purpose.get("appointment_id")) if purpose else None
+            if purpose and purpose.get("kind") == "reminder" and appt and appt.business_id == biz.id:
+                hello, note = reminder_greeting(biz, appt)
             s.add(models.Message(conversation_id=conv.id, role="alaap", text=hello, created_at=stamp))
             ctx = Context(business_id=biz.id, conversation_id=conv.id, tz=biz.timezone, channel=channel,
-                          caller_phone=phone, phone_verified=bool(phone and verified), is_owner=owner)
+                          caller_phone=phone, phone_verified=bool(phone and verified), is_owner=owner, note=note)
             cid = conv.id
         self.state.set(f"conv:{cid}", {"ctx": ctx.to_dict(), "messages": [{"role": "assistant", "content": hello}]})
         return Reply(hello, conversation_id=cid)
@@ -271,6 +341,10 @@ class Engine:
                 biz = s.get(models.Business, conv.business_id)
                 conv.ended_at = now(biz.timezone)
                 conv.call_seconds = max(conv.call_seconds, int(call_seconds))
+                spoke = s.scalar(select(models.Message.id).where(models.Message.conversation_id == conv.id,
+                                                                 models.Message.role == "customer").limit(1))
+                if conv.channel == "phone" and conv.phone_verified and not conv.is_owner and not spoke:
+                    missed_call_rescue(s, biz, conv.caller_phone)
         self.state.delete(f"conv:{conversation_id}")
 
     # ---------- a turn ----------
@@ -295,6 +369,8 @@ class Engine:
         history: list[dict] = saved["messages"]
         ctx.user_turn += 1
         self._log(ctx, "customer", text)
+        if not ctx.is_owner and not ctx.mood and UPSET.search(text or ""):
+            self._flag_upset(ctx, text)
         history.append({"role": "user", "content": text})
 
         system, tools, handlers, actions = self._setup(ctx)
@@ -363,6 +439,19 @@ class Engine:
 
     # ---------- internals ----------
 
+    def _flag_upset(self, ctx: Context, text: str) -> None:
+        """An angry customer: tell the owner right away (once per conversation), not in tonight's summary."""
+        ctx.mood = "upset"
+        with db.session() as s:
+            conv = s.get(models.Conversation, ctx.conversation_id)
+            if conv:
+                conv.mood = "upset"
+            biz = s.get(models.Business, ctx.business_id)
+            who = ctx.caller_phone or "a customer"
+            notify.owner_alert(s, biz, f"Upset customer on {ctx.channel} ({who}): \"{text[:200]}\". "
+                                       f"Riya is handling it; you may want to call them.")
+            announce.alert(s, biz, "upset")
+
     @staticmethod
     def _early_hangup(call: dict, calls: list, spoken: list, text: str) -> bool:
         """end_call only when the caller is saying goodbye, and never in the same step as another action (e.g. a silent
@@ -409,7 +498,7 @@ class Engine:
             if ctx.caller_phone and ctx.phone_verified and not ctx.is_owner:
                 caller += " " + customer_memory(s, biz, ctx.caller_phone, current)
             parts.append(f"# This conversation\nNow: {current.strftime(FMT)} ({WEEKDAYS[current.weekday()]}). "
-                         f"Channel: {ctx.channel}. {caller}")
+                         f"Channel: {ctx.channel}. {caller}" + (f"\n{ctx.note}" if ctx.note else ""))
         tools = [t.schema() for sk in active for t in sk.tools]
         handlers = {t.name: t.handler for sk in active for t in sk.tools}
         actions = {k: fn for sk in active for k, fn in sk.actions.items()}

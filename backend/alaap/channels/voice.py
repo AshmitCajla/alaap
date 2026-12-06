@@ -128,6 +128,7 @@ class CallSession:
         self.business_id = business_id
         # Only Exotel (authenticated by EXOTEL_WS_TOKEN) supplies a real caller number. A browser could claim anything.
         self.trust_caller_id = trust_caller_id
+        self.pending: list[dict] = []  # events already read before the session started (Exotel's start)
         self.rate = 8000
         self.stream_sid: str | None = None
         self.conversation_id: int | None = None
@@ -290,6 +291,8 @@ class CallSession:
         reply = await job
         # Hang up after a goodbye even if the model forgot to call end_call.
         goodbye = GOODBYE_IN.search(text) and GOODBYE_OUT.search(reply.text or "") and "?" not in reply.text[-3:]
+        if reply.handoff:  # the browser shows "connecting you"; on Exotel the flow's Connect applet dials the owner
+            await self._send({"event": "transfer"})
         if reply.handoff or reply.end or goodbye:
             await self._finish_after_speaking()
 
@@ -357,7 +360,7 @@ class CallSession:
         tasks: list[asyncio.Task] = []
         try:
             while not self.closing:
-                event = json.loads(await self.ws.receive_text())
+                event = self.pending.pop(0) if self.pending else json.loads(await self.ws.receive_text())
                 kind = event.get("event")
                 if kind == "start":
                     await self._start(event, tasks)
@@ -392,10 +395,13 @@ class CallSession:
         self.rate = int(start.get("media_format", {}).get("sample_rate", 8000))
         self.endpointer = Endpointer(self.rate)
         custom = start.get("custom_parameters") or {}
+        log.info("call start: to=%s from=%s params=%s", start.get("to"), start.get("from"), sorted(custom))
         caller = (start.get("from") or custom.get("from")) if self.trust_caller_id else None
         if self.business_id is None:  # shared Exotel flow: route by the number the caller dialled
             dialled = start.get("to") or custom.get("to") or start.get("exophone") or custom.get("exophone")
             self.business_id = business_for_call(None, dialled)
+            if not self.business_id and config.EXOTEL_DEFAULT_BIZ:
+                self.business_id = business_for_call(config.EXOTEL_DEFAULT_BIZ, None)
             if not self.business_id:
                 log.warning("Call to unknown number %s", dialled)
                 self.closing = True
@@ -418,8 +424,18 @@ class CallSession:
         except Exception as e:
             log.warning("STT streaming unavailable (%s); using local endpointing", e)
             self.stt = None
+        purpose = None
+        if self.trust_caller_id:  # an outbound reminder call we placed through Exotel
+            from .. import exotel
+
+            cf = str(custom.get("CustomField") or custom.get("custom_field") or start.get("custom_field") or "")
+            if cf.startswith("reminder:") and cf.split(":", 1)[1].isdigit():
+                purpose = {"kind": "reminder", "appointment_id": int(cf.split(":", 1)[1])}
+                exotel.outbound_purpose(caller, start.get("to"))  # clear the stored copy
+            else:
+                purpose = exotel.outbound_purpose(caller, start.get("to"), custom.get("to"))
         hello = await asyncio.to_thread(get_engine().start, self.business_id, "phone", caller, False,
-                                        bool(caller and self.trust_caller_id))
+                                        bool(caller and self.trust_caller_id), purpose)
         self.conversation_id = hello.conversation_id
         await self._send({"event": "conversation", "id": self.conversation_id})
         self.speaker_task = asyncio.create_task(self._speaker())

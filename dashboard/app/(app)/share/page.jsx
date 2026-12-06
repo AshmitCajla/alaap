@@ -77,7 +77,10 @@ export default function Share() {
             <ul className="small">
               <li><b>WhatsApp status / groups:</b> send the message above to your regular customers.</li>
               <li><b>Instagram:</b> put the link in your bio.</li>
-              <li><b>Google Business Profile:</b> add the link as your "Appointment" or "Order" link.</li>
+              <li><b>Google Business Profile</b> (the box people see when they search your shop on Google or Maps): open your profile
+                in Google Search or the Google Maps app → <i>Edit profile</i> → <i>Contact</i> → <i>Appointment links</i> (or <i>Order</i>
+                for food and groceries) → paste your customer link. A "Book" button then appears on your listing. While you're there,
+                copy your <i>Ask for reviews</i> link into Settings → Follow-ups so happy customers can review you.</li>
             </ul>
           </div>
 

@@ -7,12 +7,13 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 
-from . import config, db, models, notify, speech
+from . import config, db, exotel, models, notify, speech
 from .channels import whatsapp
 from .llm import LLM
 from .skills import owner as owner_skill
 from .skills.base import Context
 from .spoken import for_speech
+from .state import store
 from .timeutil import now
 
 log = logging.getLogger("alaap.jobs")
@@ -21,6 +22,10 @@ LANG_NAMES = {"hi-IN": "Hindi", "pa-IN": "Punjabi", "en-IN": "English", "ta-IN":
 
 
 # ---------- outbox ----------
+
+class _Sent(Exception):
+    """Internal: the message went out by a path that needs no fallback."""
+
 
 def send_outbox(limit: int = 50) -> int:
     sent = 0
@@ -31,7 +36,24 @@ def send_outbox(limit: int = 50) -> int:
             biz = s.get(models.Business, item.business_id)
             if item.send_after > now(biz.timezone):
                 continue
+            if item.channel == "call":  # outbound reminder call through Exotel
+                if not (exotel.can_call() and biz.exotel_number):
+                    item.status, item.error = "logged", "Exotel outbound calls aren't configured (EXOTEL_FLOW_ID)."
+                    continue
+                item.attempts += 1
+                try:
+                    exotel.place_call(item.to_phone, biz.exotel_number,
+                                      {"kind": "reminder", "appointment_id": item.appointment_id})
+                    item.status, item.sent_at = "sent", now(biz.timezone)
+                    sent += 1
+                except Exception as e:
+                    item.error = str(e)[:500]
+                    item.status = "failed" if item.attempts >= 2 else "queued"
+                continue
             pnid = whatsapp.sender_id(biz)
+            if item.kind == "offer" and not config.WHATSAPP_MARKETING_TEMPLATE:
+                item.status, item.error = "logged", "Offers need an approved marketing template (WHATSAPP_MARKETING_TEMPLATE)."
+                continue
             if not (whatsapp.enabled() and pnid):
                 item.status = "logged"  # nowhere to send; stays visible on the dashboard
                 continue
@@ -39,10 +61,16 @@ def send_outbox(limit: int = 50) -> int:
             item.attempts += 1
             try:
                 try:
+                    if item.kind == "offer":  # marketing: always the approved template, never free text
+                        whatsapp.send_template(pnid, item.to_phone, biz.name, item.body,
+                                               name=config.WHATSAPP_MARKETING_TEMPLATE)
+                        raise _Sent()
                     if item.channel == "whatsapp_voice" and item.media_path:
                         with open(item.media_path, "rb") as f:
                             whatsapp.send_audio(pnid, item.to_phone, f.read())
                     whatsapp.send_text(pnid, item.to_phone, body)
+                except _Sent:
+                    pass
                 except Exception as e:
                     # Outside WhatsApp's 24-hour window only approved templates may be sent.
                     if not (whatsapp.needs_template(e) and config.WHATSAPP_TEMPLATE_NAME):
@@ -50,6 +78,8 @@ def send_outbox(limit: int = 50) -> int:
                     whatsapp.send_template(pnid, item.to_phone, biz.name, item.body)
                 item.status, item.sent_at = "sent", now(biz.timezone)
                 sent += 1
+                if whatsapp.on_shared(biz):  # replies on the shared number should reach this shop
+                    store().set(f"wa:route:{item.to_phone}", {"business_id": biz.id})
             except Exception as e:  # e.g. outside the 24-hour window without an approved template
                 item.error = str(e)[:500]
                 item.status = "failed" if item.attempts >= 3 else "queued"
@@ -96,7 +126,7 @@ def reorder_reminders() -> None:
                 .group_by(models.Customer.id, models.Product.id)).all()
             for cust, prod, last in rows:
                 due = last + timedelta(days=prod.reorder_days)
-                if not (due <= t < due + timedelta(days=3)):
+                if not (due <= t < due + timedelta(days=3)) or cust.opted_out:
                     continue
                 already = s.scalar(select(models.Outbox.id).where(
                     models.Outbox.business_id == biz.id, models.Outbox.to_phone == cust.phone,
@@ -116,6 +146,7 @@ def winback_and_leads() -> None:
             t = now(biz.timezone)
             lost = s.scalars(select(models.Customer).where(
                 models.Customer.business_id == biz.id, models.Customer.last_seen_at < t - timedelta(days=60),
+                models.Customer.opted_out.is_not(True),
                 (models.Customer.winback_sent_at.is_(None)) | (models.Customer.winback_sent_at < t - timedelta(days=90)))
                 .limit(20)).all()
             for c in lost:
@@ -233,6 +264,51 @@ def _summary_text(llm, biz, stats, tomorrow, lang) -> str:
 JOBS_LOCK = 724_105  # any constant; Postgres advisory lock id for "Alaap jobs"
 
 
+def reminder_calls() -> int:
+    """Evening before (5-8 pm): queue a reminder call for tomorrow's bookings at shops that turned it on."""
+    queued = 0
+    with db.session() as s:
+        for biz in s.scalars(select(models.Business).where(models.Business.active.is_(True),
+                                                           models.Business.reminder_calls.is_(True))):
+            t = now(biz.timezone)
+            if not (17 <= t.hour < 20) or not biz.exotel_number:
+                continue
+            day = datetime.combine(t.date() + timedelta(days=1), datetime.min.time())
+            for a in s.scalars(select(models.Appointment).where(
+                    models.Appointment.business_id == biz.id, models.Appointment.status == "booked",
+                    models.Appointment.start_at >= day, models.Appointment.start_at < day + timedelta(days=1))):
+                done = s.scalar(select(models.Outbox.id).where(models.Outbox.appointment_id == a.id,
+                                                               models.Outbox.kind == "reminder_call"))
+                if not done:
+                    notify.queue(s, biz, a.customer.phone, "reminder_call",
+                                 f"Reminder call: {a.service.name} at {a.start_at:%H:%M} tomorrow (ref {a.ref})",
+                                 channel="call", appointment_id=a.id)
+                    queued += 1
+    return queued
+
+
+def monthly_reports() -> int:
+    """On the 1st-3rd of the month: last month's numbers to each owner on WhatsApp."""
+    from . import metrics
+
+    sent = 0
+    with db.session() as s:
+        for biz in s.scalars(select(models.Business).where(models.Business.active.is_(True))):
+            t = now(biz.timezone)
+            if t.day > 3 or t.hour < 10:
+                continue
+            prev = (t.replace(day=1) - timedelta(days=1))
+            key = f"{prev:%Y-%m}"
+            if biz.report_sent_for == key:
+                continue
+            report = metrics.monthly(s, biz, prev.year, prev.month)
+            if report["conversations"]:
+                notify.queue(s, biz, biz.owner_phone, "monthly_report", report["text"])
+                sent += 1
+            biz.report_sent_for = key
+    return sent
+
+
 def run_once() -> None:
     """Run all jobs once. With Postgres, an advisory lock makes sure only one server runs them at a time."""
     eng = db.engine()
@@ -253,7 +329,7 @@ def run_once() -> None:
 
 def _run_jobs() -> None:
     for job in (mark_done_and_feedback, reorder_reminders, winback_and_leads, daily_summaries, purge_old_data,
-                billing_reminders, send_outbox):
+                billing_reminders, reminder_calls, monthly_reports, send_outbox):
         try:
             job()
         except Exception:
@@ -261,6 +337,10 @@ def _run_jobs() -> None:
 
 
 if __name__ == "__main__":
+    if config.SENTRY_DSN:
+        import sentry_sdk
+
+        sentry_sdk.init(dsn=config.SENTRY_DSN, environment=config.ENV, traces_sample_rate=0.0, send_default_pii=False)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     db.create_all()
     log.info("Alaap jobs worker started")

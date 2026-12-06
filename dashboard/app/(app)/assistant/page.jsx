@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Bot, CalendarClock, IndianRupee, MapPin, Clock, Ban, BarChart3 } from "lucide-react";
-import { api } from "../../../lib/api";
+import { ArrowUp, Bot, CalendarClock, IndianRupee, MapPin, Clock, Ban, BarChart3, Mic, Square } from "lucide-react";
+import { API, api, getToken } from "../../../lib/api";
+import { startRecording } from "../../../lib/recorder";
 import { PageHead } from "../../../lib/ui";
 
 const EXAMPLES = [
@@ -30,6 +31,31 @@ export default function Assistant() {
   useEffect(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [msgs]);
+
+  const rec = useRef(null);
+  const [recording, setRecording] = useState(false);
+  async function toggleMic() {
+    if (!conv || busy) return;
+    if (!recording) {
+      try { rec.current = await startRecording(); setRecording(true); }
+      catch { setMsgs((m) => [...m, { role: "alaap", text: "Microphone blocked. Allow it in the browser, or type instead." }]); }
+      return;
+    }
+    setRecording(false); setBusy(true);
+    const wav = await rec.current.stop();
+    setMsgs((m) => [...m, { role: "me", text: "🎤 …" }, { role: "alaap", text: "", typing: true }]);
+    try {
+      const fd = new FormData(); fd.append("audio", wav, "voice.wav");
+      const r = await fetch(`${API}/api/owner-chat/${conv}/voice`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${getToken()}` } });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || r.statusText);
+      setMsgs((m) => [...m.slice(0, -2), { role: "me", text: "🎤 " + (d.heard || "(not clear)") }, { role: "alaap", text: d.text }]);
+      if (d.audio) new Audio("data:audio/wav;base64," + d.audio).play().catch(() => {});
+    } catch (e) {
+      setMsgs((m) => [...m.slice(0, -1), { role: "alaap", text: "Sorry, that didn't go through: " + e.message }]);
+    }
+    setBusy(false);
+  }
 
   async function send(t) {
     t = (t ?? text).trim();
@@ -72,10 +98,13 @@ export default function Assistant() {
         <div className="row" style={{ padding: 12, borderTop: "1px solid var(--line-2)", flexWrap: "nowrap" }}>
           <input ref={input} value={text} placeholder="Type in Hindi, Punjabi or English…" onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && send()} aria-label="Message" />
+          <button className={"btn " + (recording ? "danger" : "ghost")} disabled={busy && !recording} onClick={toggleMic}
+            aria-label={recording ? "Stop and send voice message" : "Speak"} title="Speak in Hindi, Punjabi or English">
+            {recording ? <Square size={16} /> : <Mic size={18} />}</button>
           <button className="btn" disabled={busy || !text.trim()} onClick={() => send()} aria-label="Send"><ArrowUp size={18} /></button>
         </div>
       </div>
-      <p className="small muted" style={{ marginTop: 10 }}>Tip: you can also send these messages from your own number on WhatsApp.</p>
+      <p className="small muted" style={{ marginTop: 10 }}>{recording ? "Listening… tap ■ when you're done." : "Tip: tap the mic and just say it, or send a voice note from your own number on WhatsApp."}</p>
     </>
   );
 }

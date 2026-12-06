@@ -51,19 +51,22 @@ export default function Login() {
               <li key={x} className="row" style={{ gap: 10, flexWrap: "nowrap" }}><Check size={18} style={{ flex: "none" }} />{x}</li>))}
           </ul>
         </div>
-        <div className="small" style={{ opacity: .8 }}>14-day free trial · No card needed · Cancel any time</div>
+        <div className="small" style={{ opacity: .8 }}>14-day free trial · No card needed · Cancel any time ·{" "}
+          <Link href="/privacy" style={{ color: "#fff" }}>Privacy</Link> · <Link href="/terms" style={{ color: "#fff" }}>Terms</Link></div>
       </div>
 
       <div className="form">
         <div>
           <Link href="/welcome" className="row show-sm" style={{ gap: 9, fontWeight: 800, fontSize: 20, color: "var(--text)", marginBottom: 20 }}>
             <span className="logo"><Bot size={18} /></span>Alaap</Link>
-          <h1 style={{ marginBottom: 6 }}>{mode === "login" ? "Welcome back" : "Start your free trial"}</h1>
-          <p className="sub" style={{ marginBottom: 22 }}>{mode === "login" ? "Sign in to see your bookings, orders and conversations." : "Your assistant is ready in about five minutes."}</p>
-          <div className="seg" style={{ marginBottom: 18 }}>
+          <h1 style={{ marginBottom: 6 }}>{mode === "login" ? "Welcome back" : mode === "forgot" ? "Reset your password" : "Start your free trial"}</h1>
+          <p className="sub" style={{ marginBottom: 22 }}>{mode === "login" ? "Sign in to see your bookings, orders and conversations."
+            : mode === "forgot" ? "We'll send a 6-digit code to the shop owner's WhatsApp." : "Your assistant is ready in about five minutes."}</p>
+          {mode !== "forgot" && <div className="seg" style={{ marginBottom: 18 }}>
             <button className={mode === "login" ? "on" : ""} onClick={() => setMode("login")}>Sign in</button>
             <button className={mode === "signup" ? "on" : ""} onClick={() => setMode("signup")}>New business</button>
-          </div>
+          </div>}
+          {mode === "forgot" ? <Forgot email={form.email} onDone={() => router.replace("/")} onBack={() => setMode("login")} /> : (<>
           <form onSubmit={submit}>
             {mode === "signup" && (
               <>
@@ -87,10 +90,49 @@ export default function Login() {
             {error && <div className="callout bad" style={{ marginBottom: 12 }}>{error}</div>}
             <button className="btn block big" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create my front desk"}</button>
           </form>
-          {mode === "login" && <p className="small muted" style={{ marginTop: 16 }}>Forgot your password? Message the Alaap team on WhatsApp and we'll reset it.</p>}
+          {mode === "login" && <p className="small" style={{ marginTop: 16 }}>
+            <a href="#" onClick={(e) => { e.preventDefault(); setMode("forgot"); setError(null); }}>Forgot your password?</a></p>}
+          </>)}
           {dev && mode === "login" && <p className="tiny faint">Demo logins (password demo1234): owner@glow.demo · owner@kirana.demo · owner@coaching.demo</p>}
         </div>
       </div>
     </div>
+  );
+}
+
+function Forgot({ email: initial, onDone, onBack }) {
+  const [email, setEmail] = useState(initial || "");
+  const [sent, setSent] = useState(null);
+  const [code, setCode] = useState("");
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const request = async (e) => {
+    e.preventDefault(); setBusy(true); setErr(null);
+    try { setSent(await api("/api/auth/reset/request", { method: "POST", body: { email } })); } catch (x) { setErr(x.message); }
+    setBusy(false);
+  };
+  const confirm = async (e) => {
+    e.preventDefault(); setBusy(true); setErr(null);
+    try { const r = await api("/api/auth/reset/confirm", { method: "POST", body: { email, code, password: pw } }); setToken(r.token); onDone(); }
+    catch (x) { setErr(x.message); }
+    setBusy(false);
+  };
+  return !sent ? (
+    <form onSubmit={request}>
+      <label>Email<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+      {err && <div className="callout bad" style={{ marginBottom: 12 }}>{err}</div>}
+      <button className="btn block big" disabled={busy}>{busy ? "Sending…" : "Send code on WhatsApp"}</button>
+      <p className="small" style={{ marginTop: 14 }}><a href="#" onClick={(e) => { e.preventDefault(); onBack(); }}>Back to sign in</a></p>
+    </form>
+  ) : (
+    <form onSubmit={confirm}>
+      <div className="callout info" style={{ marginBottom: 14 }}>{sent.message}{sent.hint ? ` (${sent.hint})` : ""}</div>
+      <label>6-digit code<input inputMode="numeric" required maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} /></label>
+      <label>New password<input type="password" required minLength={8} autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <div className="field-hint">At least 8 characters</div></label>
+      {err && <div className="callout bad" style={{ marginBottom: 12 }}>{err}</div>}
+      <button className="btn block big" disabled={busy || code.length !== 6 || pw.length < 8}>{busy ? "Saving…" : "Set new password"}</button>
+    </form>
   );
 }
