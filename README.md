@@ -88,6 +88,8 @@ dashboard/  Next.js owner dashboard
 
 ## Run locally
 
+Full steps are in [SETUP.md](SETUP.md), and troubleshooting is in [RUNBOOK.md](RUNBOOK.md). The quickest path is `scripts/setup.sh && scripts/run.sh`.
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt
 cp backend/.env.example backend/.env      # add GEMINI_API_KEY and GNANI_API_KEY
